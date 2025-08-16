@@ -120,14 +120,14 @@ contract QueuedFundVaultStressTest is Test {
     // ============ STRESS TEST: Edge Cases ============
     
     function testStressZeroValues() public {
-        // Test zero amounts - should revert
+        // Test zero amounts - should revert with minimum check
         vm.prank(users[0]);
-        vm.expectRevert("Zero deposit");
+        vm.expectRevert("Below minimum deposit");
         vault.requestDeposit(0, users[0]);
         
-        // Zero amount redemption should also revert
+        // Zero amount redemption should also revert with minimum check
         vm.prank(users[0]);
-        vm.expectRevert("Zero redeem");
+        vm.expectRevert("Below minimum redeem");
         vault.requestRedeem(0, users[0], users[0]);
     }
     

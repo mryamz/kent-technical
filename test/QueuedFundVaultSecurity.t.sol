@@ -156,16 +156,16 @@ contract QueuedFundVaultSecurityTest is Test {
     
     function testSecurityGriefingWithMicroDeposits() public {
         // Attacker tries to grief with many tiny deposits
-        for (uint256 i = 0; i < 100; i++) {
-            vm.prank(attacker);
-            vault.requestDeposit(1, attacker); // 1 wei deposits
-        }
+        // Should be prevented by minimum deposit amount
+        vm.prank(attacker);
+        vm.expectRevert("Below minimum deposit");
+        vault.requestDeposit(1, attacker); // 1 wei deposits
         
-        // System should still function normally
+        // System should still function normally with legitimate deposits
         vm.prank(alice);
         uint256 aliceId = vault.requestDeposit(10_000e6, alice);
         
-        // Service all deposits
+        // Service deposits
         vm.prank(fundManager);
         vault.serviceDeposits(0);
         
@@ -175,16 +175,6 @@ contract QueuedFundVaultSecurityTest is Test {
         
         // Alice should have received appropriate shares
         assertGt(aliceShares, 0);
-        
-        // Attacker must also claim their micro shares
-        uint256 totalAttackerShares = 0;
-        for (uint256 i = 0; i < 100; i++) {
-            vm.prank(attacker);
-            totalAttackerShares += vault.deposit(i);
-        }
-        
-        // Attacker's micro deposits should be processed but insignificant
-        assertLt(totalAttackerShares, 1e6); // Less than 1 USDC worth
     }
     
     function testSecurityFrontRunningMatching() public {
@@ -269,9 +259,9 @@ contract QueuedFundVaultSecurityTest is Test {
         uint256 shares1 = vault.deposit(requestId);
         assertGt(shares1, 0);
         
-        // Try to claim again - should revert
+        // Try to claim again - should revert with "Already claimed"
         vm.prank(alice);
-        vm.expectRevert("No shares to claim");
+        vm.expectRevert("Already claimed");
         vault.deposit(requestId);
     }
     

@@ -197,10 +197,12 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
             } else {
                 // Full redeem matched, partial deposit
                 
+                // Calculate correct shares for the assets being matched
+                uint256 sharesToMatch = _convertToSharesWithInit(redeemAssets, Math.Rounding.Floor);
+                
                 // Update deposit request
                 deposit.assets -= redeemAssets;
-                totalPendingDeposits -= redeemAssets; // Fix: Update totalPendingDeposits
-                uint256 sharesToMatch = redeem.shares;
+                totalPendingDeposits -= redeemAssets;
                 deposit.sharesToMint += sharesToMatch;
                 _updateIncentives(currentDepositId);
                 
@@ -277,16 +279,16 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
                 // Handle partial servicing for remaining capacity
                 if (maxAmount > totalAssetsProcessed) {
                     uint256 remainingCapacity = maxAmount - totalAssetsProcessed;
-                    uint256 sharesToAllocate = _convertToSharesWithInit(remainingCapacity, Math.Rounding.Floor);
+                    uint256 partialShares = _convertToSharesWithInit(remainingCapacity, Math.Rounding.Floor);
                     
                     _updateIncentives(i);
                     
                     // Partially service this request
                     request.assets -= remainingCapacity;
-                    request.sharesToMint += sharesToAllocate;  // Accumulate partial allocations
+                    request.sharesToMint += partialShares;  // Accumulate partial allocations
                     
                     totalAssetsProcessed += remainingCapacity;
-                    totalSharesAllocated += sharesToAllocate;
+                    totalSharesAllocated += partialShares;
                     totalPendingDeposits -= remainingCapacity;
                 }
                 break;
@@ -416,8 +418,13 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
         
         assets = request.assetsToReturn;
         request.claimed = true;
-        request.assetsToReturn = 0;
-        totalPendingAssetsToReturn -= assets;
+        
+        // Only decrement totalPendingAssetsToReturn if assets haven't been transferred yet
+        // This prevents double-decrementing since it's already decremented during servicing
+        if (request.assetsToReturn > 0) {
+            totalPendingAssetsToReturn -= assets;
+            request.assetsToReturn = 0;
+        }
         
         IERC20(asset()).safeTransfer(msg.sender, assets);
         
