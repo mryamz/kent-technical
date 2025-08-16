@@ -23,6 +23,7 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
         uint256 lastIncentiveUpdate;
         bool serviced;
         bool cancelled;
+        bool claimed;
         uint256 sharesToMint;
     }
 
@@ -32,6 +33,7 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
         uint256 timestamp;
         bool serviced;
         bool cancelled;
+        bool claimed;
         uint256 assetsToReturn;
     }
 
@@ -51,6 +53,10 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
     uint256 public totalPendingDeposits;
     uint256 public totalPendingRedemptions;
     uint256 public totalPendingAssetsToReturn;
+    
+    uint256 public constant MIN_DEPOSIT_AMOUNT = 1e6; // Minimum 1 USDC (6 decimals)
+    uint256 public constant MIN_REDEEM_SHARES = 1e6;
+    uint256 public constant MAX_BATCH_SIZE = 100; // Max iterations in loops
     
     uint256 public lastDepositServiceTime;
     uint256 public lastRedeemServiceTime;
@@ -78,7 +84,7 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
     }
 
     function requestDeposit(uint256 assets, address receiver) external nonReentrant returns (uint256 requestId) {
-        require(assets > 0, "Zero deposit");
+        require(assets >= MIN_DEPOSIT_AMOUNT, "Below minimum deposit");
         require(receiver != address(0), "Invalid receiver");
         
         IERC20(asset()).safeTransferFrom(msg.sender, address(this), assets);
@@ -92,6 +98,7 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
             lastIncentiveUpdate: block.timestamp,
             serviced: false,
             cancelled: false,
+            claimed: false,
             sharesToMint: 0
         });
         
@@ -104,7 +111,7 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
     }
 
     function requestRedeem(uint256 shares, address receiver, address owner) external nonReentrant returns (uint256 requestId) {
-        require(shares > 0, "Zero redeem");
+        require(shares >= MIN_REDEEM_SHARES, "Below minimum redeem");
         require(receiver != address(0), "Invalid receiver");
         require(balanceOf(owner) >= shares, "Insufficient balance");
         
@@ -123,6 +130,7 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
             timestamp: block.timestamp,
             serviced: false,
             cancelled: false,
+            claimed: false,
             assetsToReturn: 0
         });
         
@@ -137,8 +145,10 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
     function _attemptMatching() internal {
         uint256 currentDepositId = depositQueueHead;
         uint256 currentRedeemId = redeemQueueHead;
+        uint256 iterations = 0;
         
-        while (currentDepositId < depositQueueTail && currentRedeemId < redeemQueueTail) {
+        while (currentDepositId < depositQueueTail && currentRedeemId < redeemQueueTail && iterations < MAX_BATCH_SIZE) {
+            iterations++;
             DepositRequest storage deposit = depositQueue[currentDepositId];
             RedeemRequest storage redeem = redeemQueue[currentRedeemId];
             
@@ -189,6 +199,7 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
                 
                 // Update deposit request
                 deposit.assets -= redeemAssets;
+                totalPendingDeposits -= redeemAssets; // Fix: Update totalPendingDeposits
                 uint256 sharesToMatch = redeem.shares;
                 deposit.sharesToMint += sharesToMatch;
                 _updateIncentives(currentDepositId);
@@ -204,11 +215,17 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
             }
         }
         
-        if (currentDepositId > depositQueueHead) {
-            depositQueueHead = currentDepositId;
+        // Only move queue heads to the first unprocessed request
+        while (depositQueueHead < depositQueueTail) {
+            DepositRequest storage req = depositQueue[depositQueueHead];
+            if (!req.serviced && !req.cancelled) break;
+            depositQueueHead++;
         }
-        if (currentRedeemId > redeemQueueHead) {
-            redeemQueueHead = currentRedeemId;
+        
+        while (redeemQueueHead < redeemQueueTail) {
+            RedeemRequest storage req = redeemQueue[redeemQueueHead];
+            if (!req.serviced && !req.cancelled) break;
+            redeemQueueHead++;
         }
     }
 
@@ -248,8 +265,10 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
         uint256 totalSharesAllocated = 0;
         uint256 startId = depositQueueHead;
         uint256 endId = startId;
+        uint256 iterations = 0;
         
-        for (uint256 i = startId; i < depositQueueTail; i++) {
+        for (uint256 i = startId; i < depositQueueTail && iterations < MAX_BATCH_SIZE; i++) {
+            iterations++;
             DepositRequest storage request = depositQueue[i];
             
             if (request.serviced || request.cancelled) continue;
@@ -294,8 +313,11 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
             emit DepositsServiced(startId, endId, totalAssetsProcessed, depositFulfillmentRatio);
         }
         
-        if (endId > depositQueueHead) {
-            depositQueueHead = endId;
+        // Only move head past fully serviced/cancelled requests
+        while (depositQueueHead < depositQueueTail) {
+            DepositRequest storage req = depositQueue[depositQueueHead];
+            if (!req.serviced && !req.cancelled) break;
+            depositQueueHead++;
         }
     }
 
@@ -304,8 +326,10 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
         uint256 totalAssetsAllocated = 0;
         uint256 startId = redeemQueueHead;
         uint256 endId = startId;
+        uint256 iterations = 0;
         
-        for (uint256 i = startId; i < redeemQueueTail; i++) {
+        for (uint256 i = startId; i < redeemQueueTail && iterations < MAX_BATCH_SIZE; i++) {
+            iterations++;
             RedeemRequest storage request = redeemQueue[i];
             
             if (request.serviced || request.cancelled) continue;
@@ -316,16 +340,16 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
                 // Handle partial servicing for remaining capacity
                 if (maxAmount > totalAssetsAllocated) {
                     uint256 remainingAssets = maxAmount - totalAssetsAllocated;
-                    uint256 sharesToProcess = _convertToShares(remainingAssets, Math.Rounding.Ceil);
+                    uint256 sharesToProcessPartial = _convertToShares(remainingAssets, Math.Rounding.Ceil);
                     
                     // Partially service this request
-                    request.shares -= sharesToProcess;
+                    request.shares -= sharesToProcessPartial;
                     request.assetsToReturn += remainingAssets;
                     totalPendingAssetsToReturn += remainingAssets;
                     
-                    totalSharesProcessed += sharesToProcess;
+                    totalSharesProcessed += sharesToProcessPartial;
                     totalAssetsAllocated += remainingAssets;
-                    totalPendingRedemptions -= sharesToProcess;
+                    totalPendingRedemptions -= sharesToProcessPartial;
                 }
                 break;
             }
@@ -351,19 +375,24 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
             emit RedemptionsServiced(startId, endId, totalSharesProcessed, redeemFulfillmentRatio);
         }
         
-        if (endId > redeemQueueHead) {
-            redeemQueueHead = endId;
+        // Only move head past fully serviced/cancelled requests
+        while (redeemQueueHead < redeemQueueTail) {
+            RedeemRequest storage req = redeemQueue[redeemQueueHead];
+            if (!req.serviced && !req.cancelled) break;
+            redeemQueueHead++;
         }
     }
 
     function deposit(uint256 requestId) external nonReentrant returns (uint256 shares) {
         DepositRequest storage request = depositQueue[requestId];
         require(request.depositor == msg.sender, "Not owner");
+        require(!request.claimed, "Already claimed");
         require(request.serviced || request.sharesToMint > 0, "Not serviced");
         
         shares = request.sharesToMint;
         require(shares > 0, "No shares to claim");
         
+        request.claimed = true;
         request.sharesToMint = 0;
         
         // Mint shares to the depositor now (during claim)
@@ -381,10 +410,12 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
     function redeem(uint256 requestId) external nonReentrant returns (uint256 assets) {
         RedeemRequest storage request = redeemQueue[requestId];
         require(request.redeemer == msg.sender, "Not owner");
+        require(!request.claimed, "Already claimed");
         require(request.serviced || request.assetsToReturn > 0, "Not serviced");
         require(request.assetsToReturn > 0, "No assets to claim");
         
         assets = request.assetsToReturn;
+        request.claimed = true;
         request.assetsToReturn = 0;
         totalPendingAssetsToReturn -= assets;
         
