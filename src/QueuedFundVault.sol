@@ -177,9 +177,12 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
                 // Update redeem request
                 if (depositAssets < redeemAssets) {
                     // Partial redeem fulfillment
-                    redeem.shares -= sharesToMatch;
+                    // Calculate how many shares this amount of assets represents
+                    uint256 sharesConsumed = _convertToShares(depositAssets, Math.Rounding.Ceil);
+                    redeem.shares -= sharesConsumed;
                     redeem.assetsToReturn += depositAssets;
                     totalPendingAssetsToReturn += depositAssets;
+                    totalPendingRedemptions -= sharesConsumed;
                 } else {
                     // Full redeem fulfillment
                     redeem.serviced = true;
@@ -197,8 +200,8 @@ contract QueuedFundVault is ERC4626, ReentrancyGuard, Ownable {
             } else {
                 // Full redeem matched, partial deposit
                 
-                // Use the actual redeem shares for consistency
-                uint256 sharesToMatch = redeem.shares;
+                // Calculate shares for the assets being used
+                uint256 sharesToMatch = _convertToSharesWithInit(redeemAssets, Math.Rounding.Floor);
                 
                 // Update deposit request
                 deposit.assets -= redeemAssets;

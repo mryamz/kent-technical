@@ -477,6 +477,7 @@ contract QueuedFundVaultDemo is Test {
         console.log(string.concat("     Charlie: ", formatShares(vault.balanceOf(charlie)), " shares"));
         console.log(string.concat("     Diana: ", formatShares(vault.balanceOf(diana)), " shares"));
         console.log(string.concat("     Eve: ", formatShares(vault.balanceOf(eve)), " shares"));
+        console.log(string.concat("     Vault (held for redemptions): ", formatShares(vault.balanceOf(address(vault))), " shares"));
     }
     
     function printUSDCBalances() internal view {
@@ -503,6 +504,11 @@ contract QueuedFundVaultDemo is Test {
     }
     
     function formatIncentives(uint256 amount) internal pure returns (string memory) {
+        // Incentive token has 18 decimals but amounts are very small, show with more precision
+        if (amount < 1e12) {
+            // Show in gwei-like units for small amounts
+            return string.concat(vm.toString(amount / 1e9), ".", vm.toString((amount % 1e9) / 1e6), "e9");
+        }
         return string.concat(vm.toString(amount / 1e18), ".", vm.toString((amount % 1e18) / 1e16));
     }
     
